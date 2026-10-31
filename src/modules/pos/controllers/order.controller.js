@@ -176,7 +176,31 @@ export const createOrder = asyncHandler(async (req, res) => {
   io.of('/pos').emit('order:created', populatedOrder);
   io.of('/pos').emit('order:updated', populatedOrder);
   io.of('/pos').emit('order:paid', populatedOrder);
+  // ── 🔔 Push notification (await nahi, response slow na ho) ──
+  const pushBase = {
+    title: '🆕 New Order!',
+    body: `#${order.orderNumber} • ${String(orderType).toUpperCase()} • ₹${total}`,
+    tag: `order-${order._id}`,
+  };
 
+  Promise.allSettled([
+    sendPushToHotel(
+      assignedHotel,
+      { ...pushBase, data: { url: '/cashier/orders' } },
+      [USER_ROLES.CASHIER]
+    ),
+    sendPushToHotel(
+      assignedHotel,
+      { ...pushBase, data: { url: '/hotel-admin/pos/orders' } },
+      [USER_ROLES.HOTEL_ADMIN, USER_ROLES.MANAGER]
+    ),
+    sendPushToHotel(
+      assignedHotel,
+      { ...pushBase, data: { url: '/kitchen' } },
+      [USER_ROLES.KITCHEN_STAFF]
+    ),
+  ]).catch((e) => console.error('Push error:', e.message));
+  
   return successResponse(res, HTTP_STATUS.CREATED, 'Order created successfully', { order: populatedOrder });
 });
 

@@ -5,7 +5,7 @@ import MenuCategory from '../models/MenuCategory.model.js';
 import MenuItem from '../models/MenuItem.model.js';
 import Order from '../models/Order.model.js';
 // import pushRoutes from './push.routes.js';
-
+import pushRoutes from './push.routes.js';
 // Controllers
 import {
   createCategory,
@@ -61,7 +61,7 @@ import { createSubCategory, deleteSubCategory, getAllSubCategories, getSubCatego
 import bulkUploadRoutes from './bulkUpload.routes.js';
 
 const router = express.Router();
-
+router.use('/push', pushRoutes);
 /**
  * All routes require authentication
  */
@@ -351,6 +351,7 @@ router.get(
   generateHotelQR
 );
 
+
 /**
  * ============================================
  * ⭐ FEEDBACK ROUTES (Admin)
@@ -368,4 +369,5 @@ router.get(
   getFeedbackSummary
 );
 // router.use('/push', pushRoutes);
+router.use('/bulk-upload', bulkUploadRoutes);
 export default router;
