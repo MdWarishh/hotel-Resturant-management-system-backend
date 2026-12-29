@@ -200,6 +200,7 @@ export const getAllOrders = asyncHandler(async (req, res) => {
     search,
     startDate,
     endDate,
+    history,
   } = req.query;
 
   const query = {};
@@ -215,16 +216,32 @@ export const getAllOrders = asyncHandler(async (req, res) => {
     query.status = { $in: statusArray };
   }
 
+  // Order history: finished orders, plus every paid order. Paid orders leave the running
+  // list at once, even while the kitchen has not marked them served yet.
+  if (history === 'true') {
+    query.$and = [
+      {
+        $or: [
+          { status: { $in: [ORDER_STATUS.SERVED, ORDER_STATUS.COMPLETED, ORDER_STATUS.CANCELLED] } },
+          { 'payment.status': 'PAID' },
+        ],
+      },
+    ];
+  }
+
+  // Date-only values cover the whole day; full timestamps are used as they are
+  const isDateOnly = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value);
+
   if (startDate || endDate) {
     query.createdAt = {};
     if (startDate) {
       const start = new Date(startDate);
-      start.setHours(0, 0, 0, 0);
+      if (isDateOnly(startDate)) start.setHours(0, 0, 0, 0);
       query.createdAt.$gte = start;
     }
     if (endDate) {
       const end = new Date(endDate);
-      end.setHours(23, 59, 59, 999);
+      if (isDateOnly(endDate)) end.setHours(23, 59, 59, 999);
       query.createdAt.$lte = end;
     }
   }
