@@ -9,8 +9,8 @@ import { successResponse } from '../../../utils/responseHandler.js';
 import { HTTP_STATUS, ORDER_STATUS } from '../../../config/constants.js';
 import asyncHandler from '../../../utils/asyncHandler.js';
 import AppError from '../../../utils/AppError.js';
-// import PushSubscription from '../models/PushSubscription.model.js';
-// import { sendPushToAll } from '../../../services/push.service.js';
+import { emitToHotel } from '../../../utils/posSocket.js';
+import { notifyNewOrder } from '../../../utils/pushNotification.js';
 
 // ── 📧 Email import ──
 import { sendNewOrderEmail } from '../../../services/email.service.js';
@@ -168,34 +168,12 @@ export const placePublicOrder = asyncHandler(async (req, res) => {
     );
     const io = req.app.get('io');
     if (io) {
-      io.of('/pos').emit('table:updated', { hotelId: hotel._id, tableNumber, status: 'reserved' });
+      emitToHotel(io, hotel._id, 'table:updated', { hotelId: hotel._id, tableNumber, status: 'reserved' });
     }
   }
 
   // ── 11.5 🔔 PUSH NOTIFICATION ──
-  // try {
-  //   const pushSubscriptions = await PushSubscription.find({ hotel: hotel._id });
-  //   if (pushSubscriptions.length > 0) {
-  //     const notifConfig = {
-  //       delivery:        { title: '🛵 New Delivery Order!'      },
-  //       takeaway:        { title: '🥡 New Takeaway Order!'       },
-  //       'room-service':  { title: '🛎️ New Room Service Order!'  },
-  //       'dine-in':       { title: '🍽️ New Dine-in Order!'       },
-  //     };
-  //     const config = notifConfig[orderType] || { title: '🆕 New Order!' };
-  //     const payload = {
-  //       title: config.title,
-  //       body: `${customer.name} • ₹${total} • Order #${order.orderNumber}`,
-  //       tag: order.orderNumber,
-  //       requireInteraction: true,
-  //       data: { orderNumber: order.orderNumber, orderType, url: '/pos/orders' },
-  //     };
-  //     const rawSubs = pushSubscriptions.map((s) => s.subscription);
-  //     await sendPushToAll(rawSubs, payload);
-  //   }
-  // } catch (pushErr) {
-  //   console.error('🔔 Push error (non-critical):', pushErr.message);
-  // }
+  notifyNewOrder(hotel._id, order);
 
   // ── 11.6 📧 EMAIL NOTIFICATION ──
   // Sirf delivery aur takeaway ke liye — ye wale miss ho jaate hain
@@ -221,9 +199,9 @@ export const placePublicOrder = asyncHandler(async (req, res) => {
       .populate('hotel', 'name code')
       .populate('items.menuItem', 'name images');
 
-    io.of('/pos').emit('order:new-public', populatedOrder); // existing event — jahan public-order specific UI use ho raha hai wahan ke liye rakha hai
-    io.of('/pos').emit('order:created', populatedOrder);     // ✅ NEW — normal order:created bhi emit, taaki tumhara kitchen "notification sound" jahan bhi order:created pe bind hai wo bhi baj jaye
-    io.of('/pos').emit('order:updated', populatedOrder);
+    emitToHotel(io, hotel._id, 'order:new-public', populatedOrder); // existing event — jahan public-order specific UI use ho raha hai wahan ke liye rakha hai
+    emitToHotel(io, hotel._id, 'order:created', populatedOrder);     // ✅ NEW — normal order:created bhi emit, taaki tumhara kitchen "notification sound" jahan bhi order:created pe bind hai wo bhi baj jaye
+    emitToHotel(io, hotel._id, 'order:updated', populatedOrder);
   }
 
   // ── 13. Response ──

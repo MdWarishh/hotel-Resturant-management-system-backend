@@ -3,8 +3,10 @@
 import Order from '../models/Order.model.js';
 import asyncHandler from '../../../utils/asyncHandler.js';
 import AppError from '../../../utils/AppError.js';
+import { emitToHotel } from '../../../utils/posSocket.js';
 import { successResponse } from '../../../utils/responseHandler.js';
 import { HTTP_STATUS, USER_ROLES, ORDER_STATUS } from '../../../config/constants.js';
+import { deductStockForOrder } from '../services/stock.service.js';
 import Table from '../../tables/models/Table.model.js';
 
 /**
@@ -69,6 +71,9 @@ export const markOrderPaid = asyncHandler(async (req, res) => {
 
   await order.save();
 
+  // A shortage never blocks the payment, it only comes back as a warning
+  const stockWarnings = await deductStockForOrder(order, req.user);
+
   if (order.orderType === 'dine-in' && order.tableNumber) {
   const updatedTable = await Table.findOneAndUpdate(
     { hotel: order.hotel, tableNumber: order.tableNumber },
@@ -78,7 +83,7 @@ export const markOrderPaid = asyncHandler(async (req, res) => {
   
   // Notify frontend to update the table grid
   const io = req.app.get('io');
-  io.of('/pos').emit('table:updated', updatedTable);
+  emitToHotel(io, order.hotel, 'table:updated', updatedTable);
 }
 
   const populatedOrder = await Order.findById(order._id)
@@ -87,12 +92,12 @@ export const markOrderPaid = asyncHandler(async (req, res) => {
 
   // 🔊 Emit socket event
   const io = req.app.get('io');
-  io.of('/pos').emit('order:paid', populatedOrder);
+  emitToHotel(io, order.hotel, 'order:paid', populatedOrder);
 
   return successResponse(
     res,
     HTTP_STATUS.OK,
     'Payment recorded successfully',
-    { order: populatedOrder }
+    { order: populatedOrder, stockWarnings }
   );
 });

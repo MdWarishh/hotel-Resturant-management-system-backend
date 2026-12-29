@@ -5,33 +5,57 @@ import Order from '../../pos/models/Order.model.js';
 import Room from '../../rooms/models/Room.model.js';
 import StockTransaction from '../../inventory/models/StockTransaction.model.js';
 import { successResponse } from '../../../utils/responseHandler.js';
-import { HTTP_STATUS, USER_ROLES } from '../../../config/constants.js';
+import { HTTP_STATUS, USER_ROLES, GST_RATE } from '../../../config/constants.js';
 import asyncHandler from '../../../utils/asyncHandler.js';
 import AppError from '../../../utils/AppError.js';
 import ExcelJS from 'exceljs';
+import mongoose from 'mongoose';
 import pdfMake from 'pdfmake/build/pdfmake.js';
 import * as pdfFonts from 'pdfmake/build/vfs_fonts.js';
 pdfMake.vfs = pdfFonts.pdfMake ? pdfFonts.pdfMake.vfs : pdfFonts.vfs; 
+
+const SALE_STATUSES = ['served', 'completed'];
+const ROOM_SALE_STATUSES = ['confirmed', 'checked_in', 'checked_out'];
+
+/**
+ * Hotel filter for reports. Aggregations do not cast strings, so the id must be an ObjectId.
+ * Super admin without ?hotel= gets all hotels.
+ */
+const getHotelFilter = (req) => {
+  if (req.user.role !== USER_ROLES.SUPER_ADMIN) {
+    return { hotel: req.user.hotel._id };
+  }
+  const { hotel } = req.query;
+  if (!hotel) return {};
+  if (!mongoose.Types.ObjectId.isValid(hotel)) {
+    throw new AppError('Invalid hotel ID', HTTP_STATUS.BAD_REQUEST);
+  }
+  return { hotel: new mongoose.Types.ObjectId(hotel) };
+};
+
+/**
+ * Default: last 30 days. Date-only values (YYYY-MM-DD) cover the whole day.
+ */
+const getDateRange = ({ startDate, endDate }) => {
+  const isDateOnly = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value);
+  const start = startDate ? new Date(startDate) : new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+  const end = endDate ? new Date(endDate) : new Date();
+  if (startDate && isDateOnly(startDate)) start.setHours(0, 0, 0, 0);
+  if (endDate && isDateOnly(endDate)) end.setHours(23, 59, 59, 999);
+  return { start, end };
+};
 /**
  * Get Revenue Report
  * GET /api/reports/revenue
  * Access: Hotel Admin, Manager
  */
 export const getRevenueReport = asyncHandler(async (req, res) => {
-  const { hotel, startDate, endDate, groupBy = 'day' } = req.query;
+  const { groupBy = 'day' } = req.query;
 
-  let assignedHotel = hotel;
-  if (req.user.role !== USER_ROLES.SUPER_ADMIN) {
-    assignedHotel = req.user.hotel._id;
-  }
-
-  if (!assignedHotel) {
-    throw new AppError('Hotel ID is required', HTTP_STATUS.BAD_REQUEST);
-  }
+  const hotelFilter = getHotelFilter(req);
 
   // Date range
-  const start = startDate ? new Date(startDate) : new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-  const end = endDate ? new Date(endDate) : new Date();
+  const { start, end } = getDateRange(req.query);
 
 
   
@@ -51,26 +75,64 @@ export const getRevenueReport = asyncHandler(async (req, res) => {
   }
 
   // Aggregate revenue
- const revenueData = await Order.aggregate([
+  const foodData = await Order.aggregate([
     {
       $match: {
-        hotel: assignedHotel,
+        ...hotelFilter,
         createdAt: { $gte: start, $lte: end },
-        status: 'served', // Match the status we set in orderPayment.controller
+        status: { $in: SALE_STATUSES },
       },
     },
     {
       $group: {
         _id: dateFormat,
-        totalRevenue: { $sum: '$pricing.total' },
-        roomRevenue:{ $sum: '$charges.roomCharges' }, // POS orders don't usually have room charges
-        foodRevenue: { $sum: '$pricing.total' },
-        taxCollected: { $sum: '$pricing.tax' }, // Ensure this field name matches your Order model
-        invoiceCount: { $sum: 1 },
+        revenue: { $sum: '$pricing.total' },
+        tax: { $sum: '$pricing.tax' },
+        count: { $sum: 1 },
       },
     },
-    { $sort: { _id: 1 } },
   ]);
+
+  const roomData = await Booking.aggregate([
+    {
+      $match: {
+        ...hotelFilter,
+        createdAt: { $gte: start, $lte: end },
+        status: { $in: ROOM_SALE_STATUSES },
+      },
+    },
+    {
+      $group: {
+        _id: dateFormat,
+        revenue: { $sum: '$pricing.total' },
+        tax: { $sum: '$pricing.tax' },
+        count: { $sum: 1 },
+      },
+    },
+  ]);
+
+  // Merge food and room revenue per period
+  const periods = new Map();
+  const addToPeriod = (rows, field) => {
+    rows.forEach((row) => {
+      const entry = periods.get(row._id) || {
+        _id: row._id,
+        totalRevenue: 0,
+        roomRevenue: 0,
+        foodRevenue: 0,
+        taxCollected: 0,
+        invoiceCount: 0,
+      };
+      entry[field] += row.revenue;
+      entry.totalRevenue += row.revenue;
+      entry.taxCollected += row.tax;
+      entry.invoiceCount += row.count;
+      periods.set(row._id, entry);
+    });
+  };
+  addToPeriod(foodData, 'foodRevenue');
+  addToPeriod(roomData, 'roomRevenue');
+  const revenueData = [...periods.values()].sort((a, b) => a._id.localeCompare(b._id));
 
 
   // Calculate totals
@@ -100,23 +162,13 @@ export const getRevenueReport = asyncHandler(async (req, res) => {
  * Access: Hotel Admin, Manager
  */
 export const getOccupancyReport = asyncHandler(async (req, res) => {
-  const { hotel, startDate, endDate } = req.query;
+  const hotelFilter = getHotelFilter(req);
 
-  let assignedHotel = hotel;
-  if (req.user.role !== USER_ROLES.SUPER_ADMIN) {
-    assignedHotel = req.user.hotel._id;
-  }
-
-  if (!assignedHotel) {
-    throw new AppError('Hotel ID is required', HTTP_STATUS.BAD_REQUEST);
-  }
-
-  const start = startDate ? new Date(startDate) : new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-  const end = endDate ? new Date(endDate) : new Date();
+  const { start, end } = getDateRange(req.query);
 
   // Get total rooms
   const totalRooms = await Room.countDocuments({
-    hotel: assignedHotel,
+    ...hotelFilter,
     isActive: true,
   });
 
@@ -124,7 +176,7 @@ export const getOccupancyReport = asyncHandler(async (req, res) => {
 const occupancyData = await Booking.aggregate([
     {
       $match: {
-        hotel: assignedHotel,
+        ...hotelFilter,
         status: { $in: ['confirmed', 'checked_in', 'checked_out'] },
         // Ensure the booking overlaps with our report range
         'dates.checkIn': { $lte: end },
@@ -136,7 +188,8 @@ const occupancyData = await Booking.aggregate([
       $project: {
         checkIn: '$dates.checkIn',
         checkOut: '$dates.checkOut',
-        adults: '$numberOfGuests.adults'
+        adults: '$numberOfGuests.adults',
+        pricing: 1,
       }
     },
     {
@@ -224,25 +277,20 @@ return successResponse(
  * Access: Hotel Admin, Manager
  */
 export const getSalesReport = asyncHandler(async (req, res) => {
-  const { hotel, startDate, endDate, groupBy = 'day' } = req.query;
+  const { groupBy = 'day' } = req.query;
 
-  let assignedHotel = hotel;
-  if (req.user.role !== USER_ROLES.SUPER_ADMIN) {
-    assignedHotel = req.user.hotel._id;
-  }
+  const hotelFilter = getHotelFilter(req);
 
-  if (!assignedHotel) {
-    throw new AppError('Hotel ID is required', HTTP_STATUS.BAD_REQUEST);
-  }
-
-  const start = startDate ? new Date(startDate) : new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-  const end = endDate ? new Date(endDate) : new Date();
+  const { start, end } = getDateRange(req.query);
 
   // Group by format
   let dateFormat;
   switch (groupBy) {
     case 'month':
       dateFormat = { $dateToString: { format: '%Y-%m', date: '$createdAt' } };
+      break;
+    case 'year':
+      dateFormat = { $dateToString: { format: '%Y', date: '$createdAt' } };
       break;
     default:
       dateFormat = { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } };
@@ -251,9 +299,9 @@ export const getSalesReport = asyncHandler(async (req, res) => {
   const salesData = await Order.aggregate([
     {
       $match: {
-        hotel: assignedHotel,
+        ...hotelFilter,
         createdAt: { $gte: start, $lte: end },
-        status: 'served',
+        status: { $in: SALE_STATUSES },
       },
     },
     {
@@ -273,9 +321,9 @@ export const getSalesReport = asyncHandler(async (req, res) => {
   const topItems = await Order.aggregate([
     {
       $match: {
-        hotel: assignedHotel,
+        ...hotelFilter,
         createdAt: { $gte: start, $lte: end },
-        status: 'served',
+        status: { $in: SALE_STATUSES },
       },
     },
     { $unwind: '$items' },
@@ -297,10 +345,11 @@ export const getSalesReport = asyncHandler(async (req, res) => {
   const totals = {
     totalSales: salesData.reduce((sum, item) => sum + item.totalSales, 0),
     orderCount: salesData.reduce((sum, item) => sum + item.orderCount, 0),
-    avgOrderValue: salesData.length > 0
-      ? Math.round(salesData.reduce((sum, item) => sum + item.avgOrderValue, 0) / salesData.length)
-      : 0,
+    avgOrderValue: 0,
   };
+  if (totals.orderCount > 0) {
+    totals.avgOrderValue = Math.round(totals.totalSales / totals.orderCount);
+  }
 
   return successResponse(
     res,
@@ -321,22 +370,14 @@ export const getSalesReport = asyncHandler(async (req, res) => {
  * Access: Hotel Admin, Manager
  */
 export const getInventoryReport = asyncHandler(async (req, res) => {
-  const { hotel, startDate, endDate, transactionType } = req.query;
+  const { transactionType } = req.query;
 
-  let assignedHotel = hotel;
-  if (req.user.role !== USER_ROLES.SUPER_ADMIN) {
-    assignedHotel = req.user.hotel._id;
-  }
+  const hotelFilter = getHotelFilter(req);
 
-  if (!assignedHotel) {
-    throw new AppError('Hotel ID is required', HTTP_STATUS.BAD_REQUEST);
-  }
-
-  const start = startDate ? new Date(startDate) : new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-  const end = endDate ? new Date(endDate) : new Date();
+  const { start, end } = getDateRange(req.query);
 
   const matchQuery = {
-    hotel: assignedHotel,
+    ...hotelFilter,
     createdAt: { $gte: start, $lte: end },
   };
 
@@ -407,10 +448,12 @@ export const generateGSTReport = async (req, res) => {
       return res.status(404).json({ message: 'Hotel not found' });
     }
 
-    // const isOwner = hotel.owner && hotel.owner.equals(req.user._id);
-    // if (!isOwner) {
-    //   return res.status(403).json({ message: 'Unauthorized access to this hotel report' });
-    // }
+    if (
+      req.user.role !== USER_ROLES.SUPER_ADMIN &&
+      hotelId !== req.user.hotel?._id.toString()
+    ) {
+      return res.status(403).json({ message: 'Unauthorized access to this hotel report' });
+    }
 
     const start = new Date(dateFrom);
     const end = new Date(dateTo);
@@ -422,7 +465,6 @@ export const generateGSTReport = async (req, res) => {
       'dates.checkOut': { $gte: start, $lte: end },
       status: 'checked_out'                     // Only completed bookings
     })
-      .populate('guest')
       .populate('room')
       .sort({ 'dates.checkOut': 1 });
 
@@ -432,26 +474,16 @@ export const generateGSTReport = async (req, res) => {
       const checkOut = new Date(booking.dates.checkOut);
      const nights = Math.ceil((checkOut - checkIn) / (1000 * 60 * 60 * 24)) || 1;
 
-      const base = booking.pricing?.baseAmount || 0;
-      const discount = booking.pricing?.discountAmount || 0;
-      const taxable = booking.pricing?.taxableAmount || (base - discount);
+      const base = booking.pricing?.subtotal || 0;
+      const discount = booking.pricing?.discount || 0;
+      const taxable = base - discount;
 
-      // Use stored GST if available, else compute dynamically
-      let cgstAmount = booking.pricing?.cgstAmount || 0;
-      let sgstAmount = booking.pricing?.sgstAmount || 0;
-      let igstAmount = booking.pricing?.igstAmount || 0;
-
-      if (!cgstAmount && !sgstAmount && !igstAmount) {
-        const rate = booking.pricing?.gstRate || 18;
-        const guestState = booking.guest?.state || hotel.address?.state;
-        const isIntraState = guestState === hotel.address?.state;
-
-        if (isIntraState) {
-          cgstAmount = sgstAmount = (taxable * (rate / 2)) / 100;
-        } else {
-          igstAmount = (taxable * rate) / 100;
-        }
-      }
+      // GST charged on the booking. A hotel stay is always taxed in the hotel's
+      // own state, so it splits into CGST + SGST and never IGST.
+      const cgstAmount = (booking.pricing?.tax || 0) / 2;
+      const sgstAmount = cgstAmount;
+      const igstAmount = 0;
+      const rate = booking.pricing?.gstRate || GST_RATE;
 
       const totalGst = cgstAmount + sgstAmount + igstAmount;
       const finalAmount = taxable + totalGst;
@@ -468,11 +500,11 @@ export const generateGSTReport = async (req, res) => {
         baseAmount: base,
         discount,
         taxableAmount: taxable,
-        cgstPercent: cgstAmount ? (booking.pricing?.gstRate || 18) / 2 : 0,
+        cgstPercent: cgstAmount ? rate / 2 : 0,
         cgstAmount,
-        sgstPercent: sgstAmount ? (booking.pricing?.gstRate || 18) / 2 : 0,
+        sgstPercent: sgstAmount ? rate / 2 : 0,
         sgstAmount,
-        igstPercent: igstAmount ? (booking.pricing?.gstRate || 18) : 0,
+        igstPercent: 0,
         igstAmount,
         totalGst,
         finalAmount
@@ -504,7 +536,7 @@ export const generateGSTReport = async (req, res) => {
       ws.getCell('A1').alignment = { horizontal: 'center' };
 
      ws.addRow([
-  `GSTIN: ${hotel.gstin || 'N/A'} | State: ${hotel.address?.state || 'N/A'} (${hotel.address?.stateCode || ''})`
+  `GSTIN: ${hotel.gst?.number || 'N/A'} | State: ${hotel.address?.state || 'N/A'} (${hotel.address?.stateCode || ''})`
 ]);
       ws.addRow([`Report Period: ${period} | Generated: ${generatedOn}`]);
       ws.addRow([]);
@@ -546,10 +578,12 @@ export const generateGSTReport = async (req, res) => {
     // PDF using pdfmake (best for clean tabular reports)
     else {
       const docDefinition = {
+        pageSize: 'A3', // 19 columns do not fit on A4
+        pageOrientation: 'landscape',
         content: [
           { text: hotel.name.toUpperCase(), style: 'header' },
-          { text: `${hotel.address.fullAddress || ''} | GSTIN: ${hotel.gstin}`, style: 'subheader' },
-          { text: `State: ${hotel.address.state} (${hotel.address.stateCode})`, style: 'subheader' },
+          { text: `${hotel.fullAddress} | GSTIN: ${hotel.gst?.number || 'N/A'}`, style: 'subheader' },
+          { text: `State: ${hotel.address.state}`, style: 'subheader' },
           { text: `Report Period: ${period} | Generated: ${generatedOn}`, style: 'subheader' },
           { text: 'GST Revenue Report', style: 'title' },
 
@@ -595,19 +629,11 @@ export const generateGSTReport = async (req, res) => {
       };
 
       const pdfDoc = pdfMake.createPdf(docDefinition);
-      pdfDoc.getBuffer((buffer) => {
-  try {
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Length', buffer.length); // Help the browser know the size
-    res.setHeader('Content-Disposition', `attachment; filename=GST_Report.pdf`);
-    res.status(200).send(buffer); // res.send is better for buffers than res.end
-  } catch (err) {
-    console.error('PDF Stream Error:', err);
-    if (!res.headersSent) {
-      res.status(500).json({ message: 'Error streaming PDF' });
-    }
-  }
-});
+      const buffer = await pdfDoc.getBuffer(); // pdfmake 0.3: returns a promise, no callback
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Length', buffer.length);
+      res.setHeader('Content-Disposition', `attachment; filename=GST_Report.pdf`);
+      return res.status(200).send(buffer);
     }
   } catch (error) {
     console.error('GST Report Error:', error);

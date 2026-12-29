@@ -5,6 +5,19 @@ import asyncHandler from '../../../utils/asyncHandler.js';
 import AppError from '../../../utils/AppError.js';
 
 /**
+ * Hotel names must be unique (case-insensitive). Menus, rooms etc. are only unique inside a hotel.
+ */
+const ensureHotelNameIsFree = async (name, excludeId = null) => {
+  if (typeof name !== 'string' || !name.trim()) return; // left to schema validation
+  const query = { name: name.trim() };
+  if (excludeId) query._id = { $ne: excludeId };
+  const existing = await Hotel.findOne(query).collation({ locale: 'en', strength: 2 });
+  if (existing) {
+    throw new AppError('Hotel name already exists', HTTP_STATUS.CONFLICT);
+  }
+};
+
+/**
  * Create New Hotel
  * POST /api/hotels
  * Access: Super Admin only
@@ -31,6 +44,8 @@ export const createHotel = asyncHandler(async (req, res) => {
 
   // 🔥 Extract state code from GST (first 2 digits)
   const stateCodeFromGST = gstNumber.substring(0, 2);
+
+  await ensureHotelNameIsFree(name);
 
   // Check if hotel code already exists
   const existingHotel = await Hotel.findOne({ code: code.toUpperCase() });
@@ -183,6 +198,10 @@ export const updateHotel = asyncHandler(async (req, res) => {
 
   if (!hotel) {
     throw new AppError('Hotel not found', HTTP_STATUS.NOT_FOUND);
+  }
+
+  if (updateData.name) {
+    await ensureHotelNameIsFree(updateData.name, id);
   }
 
   // Check if updating code and it conflicts

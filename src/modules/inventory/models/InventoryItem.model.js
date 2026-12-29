@@ -26,8 +26,6 @@ const inventoryItemSchema = new mongoose.Schema(
       type: String,
       uppercase: true,
       trim: true,
-      unique: true,
-      sparse: true,
     },
     description: {
       type: String,
@@ -152,6 +150,11 @@ const inventoryItemSchema = new mongoose.Schema(
 );
 
 // Indexes for common queries
+// Unique inside a hotel only: two hotels may use the same SKU
+inventoryItemSchema.index(
+  { hotel: 1, sku: 1 },
+  { unique: true, partialFilterExpression: { sku: { $type: 'string' } } }
+);
 inventoryItemSchema.index({ hotel: 1, category: 1 });
 inventoryItemSchema.index({ hotel: 1, 'quantity.current': 1 });
 inventoryItemSchema.index({ name: 'text', description: 'text' });

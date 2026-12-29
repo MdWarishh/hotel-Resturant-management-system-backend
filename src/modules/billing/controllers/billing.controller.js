@@ -39,22 +39,23 @@ export const generateInvoice = asyncHandler(async (req, res) => {
   // Get all orders linked to this booking
   const orders = await Order.find({
     booking: bookingId,
-    status: ORDER_STATUS.SERVED,
+    status: { $in: [ORDER_STATUS.SERVED, ORDER_STATUS.COMPLETED] },
   }).populate('items.menuItem', 'name');
 
   // Calculate room charges
   const lineItems = [];
-  const totalNights = booking.getTotalNights();
+  const duration = booking.getDuration() || 1; // hours for hourly bookings, else nights
+  const durationUnit = booking.bookingType === 'hourly' ? 'hour' : 'night';
 
   // Add room charges
   lineItems.push({
     type: 'room',
-    description: `Room ${booking.room.roomNumber} (${booking.room.roomType}) - ${totalNights} night(s)`,
+    description: `Room ${booking.room.roomNumber} (${booking.room.roomType}) - ${duration} ${durationUnit}(s)`,
     reference: booking._id,
     referenceModel: 'Booking',
-    quantity: totalNights,
-    unit: 'night',
-    rate: booking.pricing.roomCharges / totalNights,
+    quantity: duration,
+    unit: durationUnit,
+    rate: booking.pricing.roomCharges / duration,
     amount: booking.pricing.roomCharges,
   });
 

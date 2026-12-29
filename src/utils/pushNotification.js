@@ -1,4 +1,5 @@
 import webpush from 'web-push';
+import { USER_ROLES } from '../config/constants.js';
 import PushSubscription from '../modules/pos/models/PushSubscription.model.js';
 
 let configured = false;
@@ -51,4 +52,26 @@ export const sendPushToHotel = async (hotelId, payload, roles = []) => {
       }
     })
   );
+};
+
+/**
+ * New order notification for every staff role (does not block the response)
+ */
+export const notifyNewOrder = (hotelId, order) => {
+  const base = {
+    title: '🆕 New Order!',
+    body: `#${order.orderNumber} • ${String(order.orderType).toUpperCase()} • ₹${order.pricing.total}`,
+    tag: `order-${order._id}`,
+  };
+  const targets = [
+    ['/cashier/orders', [USER_ROLES.CASHIER]],
+    ['/hotel-admin/pos/orders', [USER_ROLES.HOTEL_ADMIN, USER_ROLES.MANAGER]],
+    ['/kitchen', [USER_ROLES.KITCHEN_STAFF]],
+  ];
+
+  targets.forEach(([url, roles]) => {
+    sendPushToHotel(hotelId, { ...base, data: { url } }, roles).catch((e) =>
+      console.error('Push error:', e.message)
+    );
+  });
 };

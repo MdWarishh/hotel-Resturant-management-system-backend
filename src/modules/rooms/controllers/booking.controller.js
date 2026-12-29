@@ -12,7 +12,7 @@ import PDFDocument from 'pdfkit';
 const checkRoomAvailability = async (roomId, checkIn, checkOut, bookingType, excludeBookingId = null) => {
   const query = {
     room: roomId,
-    status: { $in: [BOOKING_STATUS.CONFIRMED, BOOKING_STATUS.CHECKED_IN, BOOKING_STATUS.RESERVED] },
+    status: { $in: [BOOKING_STATUS.CONFIRMED, BOOKING_STATUS.CHECKED_IN] },
   };
   if (excludeBookingId) query._id = { $ne: excludeBookingId };
 
@@ -230,7 +230,7 @@ export const checkInGuest = asyncHandler(async (req, res) => {
     throw new AppError('Guest is already checked in', HTTP_STATUS.BAD_REQUEST);
   }
 
-  if (booking.status !== BOOKING_STATUS.CONFIRMED && booking.status !== BOOKING_STATUS.RESERVED) {
+  if (booking.status !== BOOKING_STATUS.CONFIRMED) {
     throw new AppError('Booking must be confirmed to check in', HTTP_STATUS.BAD_REQUEST);
   }
 
@@ -393,7 +393,13 @@ export const cancelBooking = asyncHandler(async (req, res) => {
   const booking = await Booking.findById(req.params.id);
   if (!booking) throw new AppError('Booking not found', HTTP_STATUS.NOT_FOUND);
 
-  if (![BOOKING_STATUS.CONFIRMED, BOOKING_STATUS.RESERVED].includes(booking.status)) {
+  if (req.user.role !== USER_ROLES.SUPER_ADMIN) {
+    if (!req.user.hotel || booking.hotel.toString() !== req.user.hotel._id.toString()) {
+      throw new AppError('Access denied to this booking', HTTP_STATUS.FORBIDDEN);
+    }
+  }
+
+  if (![BOOKING_STATUS.CONFIRMED].includes(booking.status)) {
     throw new AppError('Only confirmed or reserved bookings can be cancelled', HTTP_STATUS.BAD_REQUEST);
   }
 
@@ -412,7 +418,13 @@ export const markNoShow = asyncHandler(async (req, res) => {
   const booking = await Booking.findById(req.params.id);
   if (!booking) throw new AppError('Booking not found', HTTP_STATUS.NOT_FOUND);
 
-  if (![BOOKING_STATUS.CONFIRMED, BOOKING_STATUS.RESERVED].includes(booking.status)) {
+  if (req.user.role !== USER_ROLES.SUPER_ADMIN) {
+    if (!req.user.hotel || booking.hotel.toString() !== req.user.hotel._id.toString()) {
+      throw new AppError('Access denied to this booking', HTTP_STATUS.FORBIDDEN);
+    }
+  }
+
+  if (![BOOKING_STATUS.CONFIRMED].includes(booking.status)) {
     throw new AppError('Booking cannot be marked as no-show', HTTP_STATUS.BAD_REQUEST);
   }
 
@@ -433,6 +445,12 @@ export const updatePayment = asyncHandler(async (req, res) => {
 
   const booking = await Booking.findById(req.params.id);
   if (!booking) throw new AppError('Booking not found', HTTP_STATUS.NOT_FOUND);
+
+  if (req.user.role !== USER_ROLES.SUPER_ADMIN) {
+    if (!req.user.hotel || booking.hotel.toString() !== req.user.hotel._id.toString()) {
+      throw new AppError('Access denied to this booking', HTTP_STATUS.FORBIDDEN);
+    }
+  }
 
   const total = booking.pricing?.total || 0;
 
@@ -483,7 +501,7 @@ export const deleteBooking = asyncHandler(async (req, res) => {
     }
   }
 
-  const activeStatuses = [BOOKING_STATUS.CONFIRMED, BOOKING_STATUS.CHECKED_IN, BOOKING_STATUS.RESERVED];
+  const activeStatuses = [BOOKING_STATUS.CONFIRMED, BOOKING_STATUS.CHECKED_IN];
   if (activeStatuses.includes(booking.status)) {
     await Room.findByIdAndUpdate(booking.room._id || booking.room, {
       status: ROOM_STATUS.AVAILABLE,

@@ -94,8 +94,12 @@ export const validateCreateOrder = (req, res, next) => {
   // Order type validation
   if (!orderType) {
     errors.push('Order type is required');
-  } else if (!['dine-in', 'room-service', 'takeaway'].includes(orderType)) {
-    errors.push('Invalid order type. Must be: dine-in, room-service, or takeaway');
+  } else if (!['dine-in', 'room-service', 'takeaway', 'delivery'].includes(orderType)) {
+    errors.push('Invalid order type. Must be: dine-in, room-service, takeaway, or delivery');
+  }
+
+  if (orderType === 'delivery' && !customer?.address?.trim()) {
+    errors.push('Delivery address is required');
   }
 
   // Items validation

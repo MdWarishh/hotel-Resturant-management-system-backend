@@ -24,9 +24,6 @@ const router = express.Router();
 // Login
 router.post('/login', validateLogin, login);
 
-// Register Super Admin (first time setup)
-router.post('/register/super-admin', validateRegister, register);
-
 /**
  * Protected Routes
  */
@@ -43,6 +40,15 @@ router.put('/change-password', protect, validateChangePassword, changePassword);
 /**
  * Admin Only Routes
  */
+
+// Register Super Admin (only an existing Super Admin can do this)
+router.post(
+  '/register/super-admin',
+  protect,
+  authorize(USER_ROLES.SUPER_ADMIN),
+  validateRegister,
+  register
+);
 
 // Register new users (Hotel Admin, Manager, Cashier, Kitchen Staff)
 // Only Super Admin and Hotel Admin can create users

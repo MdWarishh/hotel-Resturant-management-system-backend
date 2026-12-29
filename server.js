@@ -2,6 +2,7 @@ import dotenv from 'dotenv';
 import { createServer } from 'http';
 import { Server } from 'socket.io';
 import { verifyToken } from './src/utils/jwt.js';
+import { joinPosRoom } from './src/utils/posSocket.js';
 import express from 'express';
 import mongoose from 'mongoose';
 import cors from 'cors';
@@ -15,8 +16,6 @@ const app = express();
 // ============================================
 // CORS CONFIGURATION (Hostinger + Vercel Fix)
 // ============================================
-console.log("MONGO URI:", process.env.MONGO_URI);
-console.log("MONGODB_URI:", process.env.MONGODB_URI);
 
 const allowedOrigins = [
   'http://localhost:3000',
@@ -99,8 +98,7 @@ app.use('/api/tables', tableRoutes);
 app.use('/api/super-admin', superAdminRoutes);
 app.use('/api/allinone', allinoneRoutes);
 app.use('/api/reports/gst', gstReportsRoutes);
-app.use('/uploads', express.static('uploads'));
-app.use('/api/uploads', express.static('uploads'));
+// uploads/ holds staff CVs, so it is NOT served publicly: see GET /api/users/:id/cv
 // ============================================
 // GLOBAL ERROR HANDLER
 // ============================================
@@ -152,6 +150,7 @@ posNamespace.use((socket, next) => {
 });
 
 posNamespace.on('connection', (socket) => {
+  joinPosRoom(socket);
   console.log('POS socket connected:', socket.id, '| User:', socket.user?.name || 'Unknown');
   socket.on('disconnect', () => console.log('POS socket disconnected:', socket.id));
 });

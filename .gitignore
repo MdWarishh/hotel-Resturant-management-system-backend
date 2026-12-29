@@ -28,3 +28,7 @@ build/
 # Temp Files
 tmp/
 temp/
+
+# Staff CVs (private); .gitkeep keeps the folder, multer needs it
+uploads/cv/*
+!uploads/cv/.gitkeep

@@ -34,7 +34,7 @@ export const createInventoryItem = asyncHandler(async (req, res) => {
 
   // Check if SKU already exists
   if (sku) {
-    const existingSKU = await InventoryItem.findOne({ sku: sku.toUpperCase() });
+    const existingSKU = await InventoryItem.findOne({ hotel: assignedHotel, sku: sku.toUpperCase() });
     if (existingSKU) {
       throw new AppError('SKU already exists', HTTP_STATUS.CONFLICT);
     }

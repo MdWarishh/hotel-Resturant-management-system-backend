@@ -12,8 +12,6 @@ const orderSchema = new mongoose.Schema(
     },
     invoiceNumber: {
       type: String,
-      unique: true,
-      sparse: true,
       uppercase: true,
     },
     hotel: {
@@ -173,6 +171,11 @@ const orderSchema = new mongoose.Schema(
         ref: 'User',
       },
     },
+    // Set once ingredient stock has been deducted, so it never happens twice
+    stockDeducted: {
+      type: Boolean,
+      default: false,
+    },
     specialInstructions: {
       type: String,
       maxlength: 500,
@@ -239,6 +242,11 @@ const orderSchema = new mongoose.Schema(
 );
 
 // Indexes for common queries
+// Unique inside a hotel only: every hotel has its own numbering
+orderSchema.index(
+  { hotel: 1, invoiceNumber: 1 },
+  { unique: true, partialFilterExpression: { invoiceNumber: { $type: 'string' } } }
+);
 orderSchema.index({ hotel: 1, status: 1 });
 orderSchema.index({ hotel: 1, orderType: 1 });
 orderSchema.index({ hotel: 1, createdAt: -1 });

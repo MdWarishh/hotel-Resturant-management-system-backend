@@ -279,6 +279,13 @@ router.get('/orders/:id/kot', protect, authorize(
       return res.status(404).json({ success: false, message: 'Order not found' })
     }
 
+    if (
+      req.user.role !== USER_ROLES.SUPER_ADMIN &&
+      (!req.user.hotel || order.hotel?._id.toString() !== req.user.hotel._id.toString())
+    ) {
+      return res.status(403).json({ success: false, message: 'Access denied to this order' })
+    }
+
     // ✅ Sirf items + table/room — koi pricing nahi (kitchen ticket)
     const kotData = {
       hotelName: order.hotel?.name || 'Hotel',

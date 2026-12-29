@@ -46,8 +46,6 @@ const bookingSchema = new mongoose.Schema(
     // ✅ Invoice Number — atomic counter based
     invoiceNumber: {
       type: String,
-      unique: true,
-      sparse: true,
       uppercase: true,
     },
 
@@ -236,6 +234,11 @@ const bookingSchema = new mongoose.Schema(
 );
 
 // Indexes
+// Unique inside a hotel only: every hotel has its own numbering
+bookingSchema.index(
+  { hotel: 1, invoiceNumber: 1 },
+  { unique: true, partialFilterExpression: { invoiceNumber: { $type: 'string' } } }
+);
 bookingSchema.index({ hotel: 1, status: 1 });
 bookingSchema.index({ hotel: 1, 'dates.checkIn': 1 });
 bookingSchema.index({ hotel: 1, 'dates.checkOut': 1 });

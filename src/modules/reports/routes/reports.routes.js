@@ -51,7 +51,11 @@ router.get(
   getOccupancyReport
 );
 
-router.get('/gst', protect, generateGSTReport);
+router.get(
+  '/gst',
+  authorize(USER_ROLES.SUPER_ADMIN, USER_ROLES.HOTEL_ADMIN, USER_ROLES.MANAGER),
+  generateGSTReport
+);
 
 
 // Get sales report (POS)

@@ -15,6 +15,7 @@ export const createMenuItem = asyncHandler(async (req, res) => {
   const {
     hotel,
     category,
+    subCategory,
     name,
     description,
     price,
@@ -45,10 +46,19 @@ export const createMenuItem = asyncHandler(async (req, res) => {
     throw new AppError('Category does not belong to this hotel', HTTP_STATUS.BAD_REQUEST);
   }
 
+  // Verify sub-category (optional) belongs to the selected category
+  if (subCategory) {
+    const subCategoryData = await MenuSubCategory.findById(subCategory);
+    if (!subCategoryData || subCategoryData.category.toString() !== category.toString()) {
+      throw new AppError('Sub-category does not belong to this category', HTTP_STATUS.BAD_REQUEST);
+    }
+  }
+
   // Create menu item
   const menuItem = await MenuItem.create({
     hotel: assignedHotel,
     category,
+    subCategory: subCategory || null,
     name: name.trim(),
     description,
     price,
@@ -87,6 +97,7 @@ export const getAllMenuItems = asyncHandler(async (req, res) => {
     limit = PAGINATION.DEFAULT_LIMIT,
     hotel,
     category,
+    subCategory,
     type,
     search,
     isAvailable,
@@ -104,6 +115,10 @@ export const getAllMenuItems = asyncHandler(async (req, res) => {
 
   if (category) {
     query.category = category;
+  }
+
+  if (subCategory) {
+    query.subCategory = subCategory;
   }
 
   if (type) {

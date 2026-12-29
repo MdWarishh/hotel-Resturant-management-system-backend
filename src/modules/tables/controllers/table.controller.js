@@ -50,6 +50,14 @@ export const getTables = asyncHandler(async (req, res) => {
       throw new AppError('Table not found', HTTP_STATUS.NOT_FOUND);
     }
 
+    // 🔒 Hotel access check
+    if (
+      req.user.role !== USER_ROLES.SUPER_ADMIN &&
+      table.hotel.toString() !== req.user.hotel?._id.toString()
+    ) {
+      throw new AppError('Access denied', HTTP_STATUS.FORBIDDEN);
+    }
+
     // Return single table object
     return successResponse(
       res, 

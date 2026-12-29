@@ -9,6 +9,7 @@ import {
   deleteUser,
   getUsersByHotel,
   resetPassword,
+  downloadCv,
 } from '../controllers/user.controller.js';
 import { protect, authorize } from '../../../middlewares/auth.middleware.js';
 import {
@@ -103,6 +104,14 @@ router.post(
   resetPassword
 );
 
+// Download CV (login needed; new tab links can use ?token=)
+router.get(
+  '/:id/cv',
+  validateUserId,
+  authorize(USER_ROLES.SUPER_ADMIN, USER_ROLES.HOTEL_ADMIN),
+  downloadCv
+);
+
 // Update CV only (PATCH)
 router.patch(
   '/:id/cv',
@@ -114,6 +123,13 @@ router.patch(
       const User = (await import('../../auth/models/User.model.js')).default;
       const user = await User.findById(req.params.id);
       if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+
+      if (
+        req.user.role !== USER_ROLES.SUPER_ADMIN &&
+        user.hotel?.toString() !== req.user.hotel?._id.toString()
+      ) {
+        return res.status(403).json({ success: false, message: 'Access denied to this user' });
+      }
 
       if (!req.file) return res.status(400).json({ success: false, message: 'CV file is required' });
 

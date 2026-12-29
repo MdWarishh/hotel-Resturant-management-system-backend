@@ -1,7 +1,5 @@
 import Order from '../models/Order.model.js';
 import MenuItem from '../models/MenuItem.model.js';
-import InventoryItem from '../../inventory/models/InventoryItem.model.js';
-import StockTransaction from '../../inventory/models/StockTransaction.model.js';
 import Room from '../../rooms/models/Room.model.js';
 import Booking from '../../rooms/models/Booking.model.js';
 import Hotel from '../../hotels/models/Hotel.model.js';
@@ -9,6 +7,9 @@ import { successResponse, paginatedResponse } from '../../../utils/responseHandl
 import { HTTP_STATUS, PAGINATION, USER_ROLES, ORDER_STATUS, GST_RATE } from '../../../config/constants.js';
 import asyncHandler from '../../../utils/asyncHandler.js';
 import AppError from '../../../utils/AppError.js';
+import { emitToHotel, emitOrderTracking } from '../../../utils/posSocket.js';
+import { notifyNewOrder } from '../../../utils/pushNotification.js';
+import { deductStockForOrder } from '../services/stock.service.js';
 import PDFDocument from 'pdfkit';
 import Table from '../../tables/models/Table.model.js';
 
@@ -161,7 +162,7 @@ export const createOrder = asyncHandler(async (req, res) => {
 
     if (updatedTable) {
       const io = req.app.get('io');
-      io.of('/pos').emit('table:updated', updatedTable);
+      emitToHotel(io, assignedHotel, 'table:updated', updatedTable);
     }
   }
 
@@ -173,35 +174,16 @@ export const createOrder = asyncHandler(async (req, res) => {
     .populate('createdBy', 'name email');
 
   const io = req.app.get('io');
-  io.of('/pos').emit('order:created', populatedOrder);
-  io.of('/pos').emit('order:updated', populatedOrder);
-  io.of('/pos').emit('order:paid', populatedOrder);
+  emitToHotel(io, assignedHotel, 'order:created', populatedOrder);
+  emitToHotel(io, assignedHotel, 'order:updated', populatedOrder);
+  emitToHotel(io, assignedHotel, 'order:paid', populatedOrder);
   // ── 🔔 Push notification (await nahi, response slow na ho) ──
-  const pushBase = {
-    title: '🆕 New Order!',
-    body: `#${order.orderNumber} • ${String(orderType).toUpperCase()} • ₹${total}`,
-    tag: `order-${order._id}`,
-  };
+  notifyNewOrder(assignedHotel, order);
 
-  Promise.allSettled([
-    sendPushToHotel(
-      assignedHotel,
-      { ...pushBase, data: { url: '/cashier/orders' } },
-      [USER_ROLES.CASHIER]
-    ),
-    sendPushToHotel(
-      assignedHotel,
-      { ...pushBase, data: { url: '/hotel-admin/pos/orders' } },
-      [USER_ROLES.HOTEL_ADMIN, USER_ROLES.MANAGER]
-    ),
-    sendPushToHotel(
-      assignedHotel,
-      { ...pushBase, data: { url: '/kitchen' } },
-      [USER_ROLES.KITCHEN_STAFF]
-    ),
-  ]).catch((e) => console.error('Push error:', e.message));
-  
-  return successResponse(res, HTTP_STATUS.CREATED, 'Order created successfully', { order: populatedOrder });
+  const stockWarnings =
+    order.payment?.status === 'PAID' ? await deductStockForOrder(order, req.user) : [];
+
+  return successResponse(res, HTTP_STATUS.CREATED, 'Order created successfully', { order: populatedOrder, stockWarnings });
 });
 
 /**
@@ -350,7 +332,8 @@ export const updateOrderStatus = asyncHandler(async (req, res) => {
     .populate('servedBy', 'name');
 
   const io = req.app.get('io');
-  io.of('/pos').emit('order:updated', updatedOrder);
+  emitToHotel(io, order.hotel, 'order:updated', updatedOrder);
+  emitOrderTracking(io, order);
 
   return successResponse(res, HTTP_STATUS.OK, 'Order status updated successfully', { order: updatedOrder });
 });
@@ -398,57 +381,28 @@ export const checkoutOrder = asyncHandler(async (req, res) => {
     throw new AppError('Access denied', HTTP_STATUS.FORBIDDEN);
   }
 
+  // Checking out twice would deduct the stock twice
+  if ([ORDER_STATUS.COMPLETED, ORDER_STATUS.CANCELLED].includes(order.status)) {
+    throw new AppError(`Order is already ${order.status}`, HTTP_STATUS.BAD_REQUEST);
+  }
+
   if (!order.payment || order.payment.status !== 'PAID') {
     throw new AppError('Order payment is pending. Cannot checkout.', HTTP_STATUS.BAD_REQUEST);
   }
 
-  await deductInventoryForOrder(order, req.user);
+  // Normally done at payment already; this covers orders paid before that existed
+  const stockWarnings = await deductStockForOrder(order, req.user);
 
   order.status = ORDER_STATUS.COMPLETED;
   order.timestamps.completed = new Date();
   await order.save();
 
   const io = req.app.get('io');
-  io.of('/pos').emit('order:completed', order);
+  emitToHotel(io, order.hotel, 'order:completed', order);
+  emitOrderTracking(io, order);
 
-  return successResponse(res, HTTP_STATUS.OK, 'Order checked out successfully', { order });
+  return successResponse(res, HTTP_STATUS.OK, 'Order checked out successfully', { order, stockWarnings });
 });
-
-// ── Inventory deduction helper ──
-const deductInventoryForOrder = async (order, user) => {
-  for (const orderItem of order.items) {
-    const menuItem = await MenuItem.findById(orderItem.menuItem).populate('ingredients.inventoryItem');
-    if (!menuItem || !menuItem.ingredients) continue;
-
-    for (const ingredient of menuItem.ingredients) {
-      const inventoryItem = ingredient.inventoryItem;
-      if (!inventoryItem) continue;
-
-      const requiredQty = ingredient.quantity * orderItem.quantity;
-
-      if (inventoryItem.quantity.current < requiredQty) {
-        throw new AppError(`Insufficient stock for ${inventoryItem.name}`, HTTP_STATUS.BAD_REQUEST);
-      }
-
-      const previousStock = inventoryItem.quantity.current;
-      inventoryItem.quantity.current -= requiredQty;
-      await inventoryItem.save();
-
-      await StockTransaction.create({
-        hotel: order.hotel,
-        inventoryItem: inventoryItem._id,
-        transactionType: 'sale',
-        quantity: requiredQty,
-        unit: inventoryItem.unit,
-        previousStock,
-        newStock: inventoryItem.quantity.current,
-        reference: { type: 'pos_order', id: order._id },
-        reason: `POS Order ${order.orderNumber}`,
-        performedBy: user._id,
-      });
-    }
-  }
-};
 
 /**
  * Get Running Orders
@@ -490,6 +444,12 @@ export const getOrderInvoicePDF = asyncHandler(async (req, res) => {
     .populate('items.menuItem', 'name price');
 
   if (!order) throw new AppError('Order not found', HTTP_STATUS.NOT_FOUND);
+
+  if (req.user.role !== USER_ROLES.SUPER_ADMIN) {
+    if (!req.user.hotel || order.hotel?._id.toString() !== req.user.hotel._id.toString()) {
+      throw new AppError('Access denied to this order', HTTP_STATUS.FORBIDDEN);
+    }
+  }
 
   const doc = new PDFDocument({ size: 'A4', margin: 40, layout: 'portrait' });
 
@@ -691,8 +651,9 @@ export const addItemsToOrder = asyncHandler(async (req, res) => {
     .populate('createdBy', 'name email');
 
   const io = req.app.get('io');
-  io.of('/pos').emit('order:updated', populatedOrder);
-  io.of('/pos').emit('order:items-added', populatedOrder); // ✅ naya event — chaho to kitchen sound isi pe bhi bind kar sakte ho
+  emitToHotel(io, order.hotel, 'order:updated', populatedOrder);
+  emitOrderTracking(io, order);
+  emitToHotel(io, order.hotel, 'order:items-added', populatedOrder); // ✅ naya event — chaho to kitchen sound isi pe bhi bind kar sakte ho
 
   return successResponse(res, HTTP_STATUS.OK, 'Items added to order successfully', { order: populatedOrder });
 });

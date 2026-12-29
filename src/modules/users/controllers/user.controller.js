@@ -4,9 +4,7 @@ import { successResponse, paginatedResponse } from '../../../utils/responseHandl
 import { HTTP_STATUS, PAGINATION, USER_ROLES } from '../../../config/constants.js';
 import asyncHandler from '../../../utils/asyncHandler.js';
 import AppError from '../../../utils/AppError.js';
-import multer from 'multer';
-
-const upload = multer({ dest: 'uploads/cv/' });
+import path from 'path';
 
 /**
  * Get All Users
@@ -284,4 +282,30 @@ export const resetPassword = asyncHandler(async (req, res) => {
   await user.save();
 
   return successResponse(res, HTTP_STATUS.OK, 'Password reset successfully');
+});
+
+/**
+ * Download staff CV
+ * GET /api/users/:id/cv
+ * Access: Super Admin, Hotel Admin (own hotel)
+ */
+export const downloadCv = asyncHandler(async (req, res, next) => {
+  const user = await User.findById(req.params.id);
+
+  if (!user || !user.cvUrl) {
+    throw new AppError('CV not found', HTTP_STATUS.NOT_FOUND);
+  }
+
+  if (
+    req.user.role !== USER_ROLES.SUPER_ADMIN &&
+    user.hotel?.toString() !== req.user.hotel?._id.toString()
+  ) {
+    throw new AppError('Access denied to this user', HTTP_STATUS.FORBIDDEN);
+  }
+
+  // basename: only ever read from the CV folder, whatever is stored in cvUrl
+  const fileName = path.basename(user.cvUrl);
+  res.download(fileName, fileName, { root: path.resolve('uploads/cv') }, (err) => {
+    if (err && !res.headersSent) next(new AppError('CV file not found', HTTP_STATUS.NOT_FOUND));
+  });
 });

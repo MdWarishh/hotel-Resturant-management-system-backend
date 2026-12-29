@@ -255,7 +255,8 @@ invoiceSchema.index({ hotel: 1, createdAt: -1 });
 invoiceSchema.index({ 'guest.phone': 1 });
 
 // Generate invoice number
-invoiceSchema.pre('save', async function (next) {
+// (before validation, because invoiceNumber is required)
+invoiceSchema.pre('validate', function () {
   if (!this.invoiceNumber) {
     const date = new Date();
     const year = date.getFullYear().toString().slice(-2);
@@ -263,13 +264,11 @@ invoiceSchema.pre('save', async function (next) {
     const random = Math.floor(Math.random() * 10000).toString().padStart(4, '0');
     this.invoiceNumber = `INV${year}${month}${random}`;
   }
-  next();
 });
 
 // Update balance amount before saving
-invoiceSchema.pre('save', function (next) {
+invoiceSchema.pre('save', function () {
   this.balanceAmount = this.pricing.total - this.paidAmount;
-  next();
 });
 
 // Method to check if fully paid

@@ -1,13 +1,16 @@
+import mongoose from 'mongoose';
 import Hotel from '../../hotels/models/Hotel.model.js';
 import Room from '../../rooms/models/Room.model.js';
 import Booking from '../../rooms/models/Booking.model.js';
 import Order from '../../pos/models/Order.model.js';
 import Invoice from '../../billing/models/Invoice.model.js';
 import InventoryItem from '../../inventory/models/InventoryItem.model.js';
+import StockTransaction from '../../inventory/models/StockTransaction.model.js';
 import User from '../../auth/models/User.model.js';
 import { successResponse } from '../../../utils/responseHandler.js';
 import { HTTP_STATUS, USER_ROLES, BOOKING_STATUS, ORDER_STATUS, PAYMENT_STATUS, ROOM_STATUS } from '../../../config/constants.js';
 import asyncHandler from '../../../utils/asyncHandler.js';
+import AppError from '../../../utils/AppError.js';
 
 /**
  * Get Dashboard Statistics
@@ -20,6 +23,11 @@ export const getDashboardStats = asyncHandler(async (req, res) => {
   let assignedHotel = hotel;
   if (req.user.role !== USER_ROLES.SUPER_ADMIN) {
     assignedHotel = req.user.hotel._id;
+  } else if (hotel) {
+    if (!mongoose.Types.ObjectId.isValid(hotel)) {
+      throw new AppError('Invalid hotel ID', HTTP_STATUS.BAD_REQUEST);
+    }
+    assignedHotel = new mongoose.Types.ObjectId(hotel); // aggregations do not cast strings
   }
 
   // Get date ranges
@@ -222,11 +230,33 @@ export const getDashboardStats = asyncHandler(async (req, res) => {
     const totalUsers = await User.countDocuments({ status: 'active' });
     const totalRooms = await Room.countDocuments({ isActive: true });
 
+    const occupiedRooms = await Room.countDocuments({ isActive: true, status: ROOM_STATUS.OCCUPIED });
+    const sumTotal = { $group: { _id: null, total: { $sum: '$pricing.total' } } };
+    const [bookingRevenue] = await Booking.aggregate([
+      {
+        $match: {
+          status: {
+            $in: [BOOKING_STATUS.CONFIRMED, BOOKING_STATUS.CHECKED_IN, BOOKING_STATUS.CHECKED_OUT],
+          },
+        },
+      },
+      sumTotal,
+    ]);
+    const [orderRevenue] = await Order.aggregate([
+      { $match: { status: { $in: [ORDER_STATUS.SERVED, ORDER_STATUS.COMPLETED] } } },
+      sumTotal,
+    ]);
+    const totalSales = orderRevenue?.total || 0;
+
     stats.system = {
       totalHotels,
       totalUsers,
       totalRooms,
+      totalSales,
+      totalRevenue: totalSales + (bookingRevenue?.total || 0),
+      averageOccupancy: totalRooms > 0 ? Math.round((occupiedRooms / totalRooms) * 100) : 0,
     };
+    stats.inventory.totalTransactions = await StockTransaction.countDocuments();
   }
 
   return successResponse(
